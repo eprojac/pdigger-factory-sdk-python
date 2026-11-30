@@ -44,9 +44,11 @@ from typing import Any
 
 from . import text
 from .looks import Cells, pair_cells, permille, usable_look
-from .models import Rect, StoneView, WorldEvent, WorldLayer, WorldSpeckle
+from .models import HandState, Rect, StoneView, WorldEvent, WorldLayer, WorldSpeckle
 
 __all__ = [
+    "StoneFootprint",
+    "observed_on_board",
     "Tray",
     "TrayCandidate",
     "TrayChange",
@@ -61,6 +63,16 @@ __all__ = [
 
 STOP_MIN = 2.0
 """A static stop of at least this many seconds is a tray visit."""
+BOARD_DIP = 0.7
+"""A board change (4.6.1): a dip is a `moving` frame with no hand in play (`_hands_off`) on which the camera sees fewer
+stones directly inside the arrived tray (any world stone, `_seen_on`) than this share of the tray's level ..."""
+BOARD_MIN = 10
+"""... a level of at least this many stones ..."""
+BOARD_DIPS = 2
+"""... and this many dips since the last visit began make the next visit a new tray."""
+BOARD_LEVEL = 5
+"""A tray's level (4.6.1, a board change): the lower median of the stones seen directly on the tray on its latest this
+many frames read from its arrival frame on."""
 CALM = 3
 """A calm moment: this many frames in a row with both hands free, no hand event and no stone new or gone."""
 QUIET = 5
@@ -83,6 +95,20 @@ OVERLAP = 0.30
 """Share of a stone's box another world box may cover before the stone is not sure."""
 MARGIN = 0.03
 """Margin of the empty-footprint check of a removal."""
+TWIN_D = 0.6
+"""On a camera with paper, an unidentified stone this close to a tray stone (a share of that stone's short side) is
+that stone seen again (4.6.14)."""
+PAPER_GAP = 5.0
+"""Seconds after a frame of the tray whose world shows paper (a covered stone or a sheet event) that are paper time,
+read as each frame comes: a hand event in paper time is read by the sheet rules (4.6.14; every loss on a tray with
+paper is)."""
+BOUNDS_SLACK = 10.0
+"""How far a stone's outline may cross the camera's tray bounds and still lie inside them, in outline units (4.6.14:
+remembered outlines are drawn a little large)."""
+EDGE_D = 1.0
+"""On a camera with paper and tray bounds, how far past the arrival's board a stone whose outline lies inside the
+bounds is on the board (a share of that stone's short side, 4.6.14: the drawn board eases after a board that has just
+stopped)."""
 # by look (4.6.11); scores are permille integers
 T_ID_START = 900
 """The tray's bar while its gauge holds fewer than GAUGE_MIN pairs."""
@@ -405,6 +431,38 @@ def describe_speckle_txt(answers: Iterable[TraySpeckle]) -> str:
     return "".join(out)
 
 
+def observed_on_board(mode: str, detected: bool, under_sheet: bool = False) -> bool:
+    """A direct camera detection on the board, including a transported, pushed or just-placed stone.
+
+    Mode describes the track's motion or the source of a pose correction. A board correction can
+    produce a directly detected transit track even after the conveyor stops.
+    """
+    return detected is True and not under_sheet and mode in ("seen", "transit", "pushed", "placed")
+
+
+@dataclass(slots=True, frozen=True)
+class StoneFootprint:
+    """The source world identity and native pixels when the ledger first recorded a stone."""
+
+    world_id: int
+    g: int
+    outline: tuple[tuple[float, float], ...]
+    observed: bool
+    under_sheet: bool
+    outline_evidence: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "world_id": self.world_id,
+            "g": self.g,
+            "outline": [list(point) for point in self.outline],
+            "space": "native_px",
+            "observed": self.observed,
+            "under_sheet": self.under_sheet,
+            **({"outline_evidence": self.outline_evidence} if self.outline_evidence is not None else {}),
+        }
+
+
 @dataclass(slots=True, frozen=True)
 class TrayStone:
     """A stone of a tray, with the SDK's own id: `{when first seen}-{tray}-{world id}` (`20261122T023847.0Z-2-84`;
@@ -452,6 +510,7 @@ class TrayStone:
     evidence: str | None = None
     under_sheet: bool = False
     sheet_since: TrayPoint | None = None
+    first_footprint: StoneFootprint | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -576,12 +635,19 @@ class Tray:
     facts: tuple[TrayFact, ...] = ()
     open: tuple[TrayOpen, ...] | None = None
     t_id: int | None = None
+    paper: bool = False
+    """The tray read a frame at or after the session's first one whose world reported paper (a covered stone or a sheet
+    event): only a hand takes a stone off such a tray (4.6.14)."""
 
     def window(self) -> tuple[float, float] | None:
         """`(arrived.t, leaving.t)`: the media span to replay or to show for this tray (`None` until it has left)."""
         if self.arrived is None or self.leaving is None:
             return None
         return (self.arrived.t, self.leaving.t)
+
+    def footprints(self) -> dict[str, dict[str, Any]]:
+        """Return independently serializable first footprints keyed by persistent SDK stone id."""
+        return {s.id: s.first_footprint.to_dict() for s in self.stones if s.first_footprint is not None}
 
     def stone(self, stone_id: str) -> TrayStone | None:
         """The tray stone with that id."""
@@ -609,6 +675,7 @@ class Tray:
             "facts": [f.to_dict() for f in self.facts],
             "open": None if self.open is None else [o.to_dict() for o in self.open],
             "t_id": self.t_id,
+            **({"paper": True} if self.paper else {}),
         }
 
 
@@ -930,8 +997,9 @@ def check_tray(tray: Tray) -> list[str]:
                     bad.add("C8")
     linked = [s.world_id for s in on if s.world_id is not None]
     lifted = {sid for f in facts if f.kind == "sheet" and f.code == "sheet_lifted" for sid in f.tray_stones}
+    paper = tray.paper or any(f.kind == "sheet" for f in facts)  # a stone lost with no hand taking it stays on
     if len(set(linked)) != len(linked) or any(
-        s.world_id is None and (s.sure or s.under_sheet or s.id not in lifted) for s in on
+        s.world_id is None and (s.sure or s.under_sheet or (s.id not in lifted and not paper)) for s in on
     ):
         bad.add("C6")
     for x in facts:
@@ -1002,6 +1070,17 @@ def usable(ws: StoneView) -> bool:
     return len(sol.pos) >= 2 and len(sol.dims) >= 2 and len(sol.q) >= 4
 
 
+def _hands_off(w: WorldLayer) -> bool:
+    """No hand is in play (4.6.1, a board change): each world hand is `free`, absent, or `untrusted` (the world's flag
+    for a hand whose joints look false) and holding no stone, and the frame has no hand event (`lift`, `hinge`,
+    `carry`, `place`, `drop`, `gone`, or `push` with a `side`). A hand that holds a stone is at work whatever its
+    joints look like: a worker carrying a stone off a moving board hides the board's stones with the arm."""
+    hands = (w.hands.left, w.hands.right)
+    return all(h is None or h.state == "free" or (h.untrusted is True and h.stone is None) for h in hands) and not any(
+        e.type in _HAND_EVENTS or (e.type == "push" and e.side) for e in w.events
+    )
+
+
 def compatible(a: Size, b: Size) -> bool:
     """Each side differs by at most SIZE_TOL of the larger."""
     return abs(a[0] - b[0]) <= SIZE_TOL * max(a[0], b[0]) and abs(a[1] - b[1]) <= SIZE_TOL * max(a[1], b[1])
@@ -1031,6 +1110,75 @@ def inside_board(b: Rect | None, p: Place) -> bool:
     c, s = math.cos(b.theta), math.sin(b.theta)
     dx, dy = p[0] - b.cx, p[1] - b.cy
     return abs(c * dx + s * dy) <= b.hw * 1.05 + 0.02 and abs(-s * dx + c * dy) <= b.hh * 1.05 + 0.02
+
+
+def past_board(b: Rect, p: Place) -> float:
+    """How far point `p` lies past board `b` as `inside_board` reads it, along the board's sides (0 inside)."""
+    c, s = math.cos(b.theta), math.sin(b.theta)
+    dx, dy = p[0] - b.cx, p[1] - b.cy
+    return max(abs(c * dx + s * dy) - (b.hw * 1.05 + 0.02), abs(-s * dx + c * dy) - (b.hh * 1.05 + 0.02), 0.0)
+
+
+def _valid_outline(polygon: Sequence[Any]) -> bool:
+    """At least three points, each two finite numbers."""
+    return len(polygon) >= 3 and all(
+        isinstance(p, (list, tuple))
+        and len(p) == 2
+        and all(isinstance(v, (float, int)) and math.isfinite(v) for v in p)
+        for p in polygon
+    )
+
+
+def _outline_in_bounds(ws: StoneView, bounds: tuple[float, float, float, float]) -> bool:
+    x0, y0, x1, y1 = bounds
+    return len(ws.outline) >= 3 and all(len(p) == 2 and x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in ws.outline)
+
+
+def _at_edge(board: Rect | None, bounds: tuple[float, float, float, float] | None, ws: StoneView) -> bool:
+    """A stone at board `board`'s edge (4.6.14, The board's edge): its outline lies inside the tray bounds (no slack)
+    and its place at most EDGE_D of its short side past the board."""
+    if board is None or bounds is None or not _valid_outline(ws.outline) or not _outline_in_bounds(ws, bounds):
+        return False
+    return past_board(board, place_of(ws)) <= EDGE_D * size_of(ws)[1]
+
+
+def _row_neighbours(ws: StoneView, anchors: Sequence[StoneView]) -> tuple[int, ...]:
+    """The projected board can cut off the end of a single course of similarly sized, parallel stones."""
+    if len(anchors) < 3:
+        return ()
+    size = size_of(ws)
+    length, width = size
+    candidate_cos, candidate_sin = turn(ws)
+    peers = []
+    for other in anchors:
+        if other.family != ws.family or not compatible(size, size_of(other)):
+            return ()
+        peer_cos, peer_sin = turn(other)
+        # Compare physical long axes, including boxes whose length is their second dimension.
+        if (ws.solid.dims[0] < ws.solid.dims[1]) != (other.solid.dims[0] < other.solid.dims[1]):
+            peer_cos, peer_sin = -peer_sin, peer_cos
+        if abs(candidate_cos * peer_sin - candidate_sin * peer_cos) * length > width:
+            return ()
+        peers.append((other.id, place_of(other)))
+    here = place_of(ws)
+    pitch, first_id, first = min((dist(point, here), wid, point) for wid, point in peers)
+    # Half a stone width separates distinct centres; a whole missing stone cannot fit in the gap.
+    if not width / 2 < pitch <= 1.5 * width:
+        return ()
+    dx, dy = first[0] - here[0], first[1] - here[1]
+    tolerance = min(NEAR, width / 4)
+    for _, (x, y) in peers:
+        px, py = x - here[0], y - here[1]
+        if px * dx + py * dy <= 0 or abs(px * dy - py * dx) > pitch * tolerance:
+            return ()
+    neighbours = [first_id]
+    for step in (2, 3):
+        predicted = (here[0] + step * dx, here[1] + step * dy)
+        distance, wid = min((dist(point, predicted), sid) for sid, point in peers)
+        if distance > tolerance:
+            return ()
+        neighbours.append(wid)
+    return tuple(neighbours)
 
 
 def overlap_share(ws: StoneView, world: Sequence[StoneView]) -> float:
@@ -1098,7 +1246,7 @@ class _BoundarySight:
     anchor_g: int
     t: float
     stone: StoneView
-    latest: StoneView
+    latest: tuple[int, StoneView]
     neighbours: set[int]
 
 
@@ -1232,6 +1380,7 @@ class _Stone:
     seen_t: float
     born: TrayPoint
     first_place: Place = (0.0, 0.0)
+    first_footprint: StoneFootprint | None = None
     status: str = "on"
     under_sheet: bool = False
     sheet_since: TrayPoint | None = None
@@ -1289,6 +1438,9 @@ class _Stone:
     hand_t: float | None = None
     """The latest time a hand touched its link: a hand event, a `push` with a `side`, or a `delete` with why `hand` or
     `carried-away` on its world id (4.6.1, certain removals)."""
+    carry_from: tuple[float | None, float] | None = None
+    """`hand_t` before the counted `lift` that began its carry, and that lift's time; None after a lift that did not
+    count (4.6.14: a drop that does not count takes back only that lift's touch)."""
     lost_calm_t: float = 0.0
     """The time of the last calm moment before its latest loss (4.6.1, certain removals)."""
     speckle: StoneSpeckle | None = None
@@ -1320,6 +1472,7 @@ class _Stone:
             look_lost=self.look_lost,
             open=self.open,
             first_place=self.first_place,
+            first_footprint=self.first_footprint,
             left_place=self.left_place,
             touched=self.touched,
             speckle=self.speckle,
@@ -1334,9 +1487,24 @@ class _Tray:
 
     n: int
     ids: set[int] = field(default_factory=set)
+    prior_board: set[int] = field(default_factory=set)
+    entry_seen: set[int] = field(default_factory=set)
+    """World stones the camera saw directly (detected, not covered) while this board moved in: a covered stone among
+    them is on the board although no still frame shows it (paper laid while the board moved, 4.6.14)."""
+    paper: bool = False
+    """The tray read a frame at or after the session's first one whose world reported paper: the sheet rules apply
+    (4.6.14: entry stones, the bounds, losses without a hand, stones seen again)."""
+    paper_spans: list[list[float]] = field(default_factory=list)
+    """The spans of time (merged within PAPER_GAP) whose frames showed paper on the board while the tray was on."""
     arrived: TrayPoint | None = None
     leaving: TrayPoint | None = None
     board: Rect | None = None
+    row_ends: dict[int, Place] = field(default_factory=dict)
+    edge_at: list[Place] = field(default_factory=list)
+    """The places of the stones the arrival took at the board's edge (4.6.14): for the tray's life a stone at the edge
+    there is inside the board."""
+    edge_bounds: tuple[float, float, float, float] | None = None
+    """The tray bounds the arrival read the board's edge with."""
     stones: list[_Stone] = field(default_factory=list)
     link: dict[int, _Stone] = field(default_factory=dict)
     unid: dict[int, _Unid] = field(default_factory=dict)
@@ -1387,6 +1555,15 @@ class _Tray:
     leaving_answer: WorldSpeckle | None = None
     """The leaving's answer (4.6.13), once the tray has left."""
 
+    def contains(self, stone: StoneView) -> bool:
+        place = place_of(stone)
+        edge = self.row_ends.get(stone.id)
+        return (
+            inside_board(self.board, place)
+            or (edge is not None and dist(edge, place) <= NEAR)
+            or (any(dist(p, place) <= NEAR for p in self.edge_at) and _at_edge(self.board, self.edge_bounds, stone))
+        )
+
 
 @dataclass(slots=True)
 class _VisitFrame:
@@ -1410,7 +1587,8 @@ def _unique_id(tr: _Tray, sid: str) -> str:
 class TrayLedger:
     """The rules of section 4.6 for one session: `feed` it the worlds of the session's frames in order (not revisions),
     tell it where frames it could not read came (`skipped`), `close()` it when the session ends. Each tray that leaves
-    goes to `on_close` as its `Tray`. Used by `InterpreterCore`; pure, no I/O."""
+    goes to `on_close` as its `Tray`. `paper`: the camera lays paper, so every tray of the session has paper (4.6.14).
+    Used by `InterpreterCore`; pure, no I/O."""
 
     def __init__(
         self,
@@ -1419,6 +1597,8 @@ class TrayLedger:
         video: str,
         on_close: Callable[[Tray], None],
         bounds: tuple[float, float, float, float] | None = None,
+        *,
+        paper: bool = False,
     ) -> None:
         self._bounds = bounds
         self._session = session
@@ -1434,6 +1614,11 @@ class TrayLedger:
         self._quiet = 0
         self._visit_start = 0
         self._visit_seen: set[int] = set()
+        self._entry_seen: set[int] = set()  # detected, uncovered stones of the moving frames since the last stop
+        self._paper = paper  # the camera lays paper, or the world reported paper in this session (4.6.14)
+        self._last_static_observed: set[int] = set()
+        self._absent_before_stop: dict[int, int] = {}
+        self._edge_runs: dict[tuple[int, ...], tuple[Place, int]] = {}
         self._ordinary_calm = 0
         self._quiet_epoch = 0
         self._clean_candidate: _VisitFrame | None = None
@@ -1441,6 +1626,8 @@ class TrayLedger:
         self._partial_unseen: dict[int, tuple[int, int, int]] = {}
         self._hole = False  # frames the rules could not read came before the next world fed (4.6.1)
         self._last_closed: _Tray | None = None  # a speckle answer after the tray left is for it (4.6.12)
+        self._levels: list[int] = []  # the open tray's stones seen directly on its frames read from its arrival on
+        self._dips = 0  # the dips since the last visit began (4.6.1, a board change)
 
     # ---- outputs ----
     def links(self) -> dict[int, str]:
@@ -1463,6 +1650,7 @@ class TrayLedger:
             facts=tuple(tr.facts),
             open=None if tr.open is None else tuple(tr.open),
             t_id=self._t_id(tr) if tr.took else None,
+            paper=tr.paper,
         )
 
     # ---- inputs ----
@@ -1470,6 +1658,8 @@ class TrayLedger:
         """Frames the rules could not read came here (a frame without a world, a `g` gap, a `gap` or `reset` side
         event, a revision): the next world fed counts as a busy and a push frame (4.6.1)."""
         self._hole = True
+        self._last_static_observed.clear()
+        self._absent_before_stop.clear()
 
     def feed(self, w: WorldLayer, ref: TrayPoint) -> list[TrayFact]:
         """The world of the session's next frame. Returns the tray facts it made."""
@@ -1483,6 +1673,8 @@ class TrayLedger:
             seen.add(s.id)
         if len(keep) != len(w.stones):
             w = dataclasses.replace(w, stones=keep)
+        if not self._paper and (any(s.under_sheet for s in w.stones) or any(e.type == "sheet" for e in w.events)):
+            self._paper = True
         tr = self._tray
         if tr is not None and tr.arrived is not None and tr.last is not None:
             retired = {e.id for e in w.events if e.type == "delete" and e.why == "sheet"}
@@ -1496,7 +1688,9 @@ class TrayLedger:
                     for s in w.stones
                 )
                 same_board = anchors >= 2 or self._same_exposed_layer(tr, w, ref)
-                if self._on and not hole and w.motion == "static" and affected <= lifted and same_board:
+                # on a still board that kept its place a covered stone retired for the sheet went under or out from
+                # the paper, whether or not the world names it in a `lifted` (4.6.14): the tray goes on
+                if self._on and not hole and w.motion == "static" and same_board:
                     stones = [tr.link.pop(wid) for wid in sorted(affected)]
                     self._sheet_laid(tr, stones, ref, out)
                     self._sheet_fact(tr, stones, "sheet_lifted", ref, out)
@@ -1508,8 +1702,20 @@ class TrayLedger:
                     self._stop, self._on = [], False
                     return out
         if w.motion != "static":
+            previous = {} if self._on or self._stop else self._absent_before_stop
+            self._absent_before_stop = {wid: previous.get(wid, 0) + 1 for wid in self._last_static_observed - seen}
+            self._entry_seen.update(s.id for s in w.stones if s.detected and not s.under_sheet and s.mode not in _HELD)
+            if w.motion == "moving" and tr is not None and tr.arrived is not None and not self._paper and _hands_off(w):
+                level = sorted(self._levels)[(len(self._levels) - 1) // 2] if self._levels else 0
+                if level >= BOARD_MIN and self._seen_on(tr, w) < BOARD_DIP * level:
+                    self._dips += 1
             self._stop, self._on = [], False
             return out
+        observed = {s.id for s in w.stones if observed_on_board(s.mode, s.detected, s.under_sheet)}
+        if not self._on and not self._stop and not (observed - self._last_static_observed):
+            # With no newly observed stone on entry, the belt may have only jolted the same board.
+            self._absent_before_stop.clear()
+        self._last_static_observed = observed
         if self._on:
             self._frame(w, ref, out, hole)
             return out
@@ -1567,17 +1773,52 @@ class TrayLedger:
         tr.facts.append(f)
         out.append(f)
 
+    def _entry_sight(self, origin: StoneView) -> bool:
+        """Two quiet, direct readings can corroborate the preceding kept pose on this incoming board."""
+        if origin.mode != "kept" or origin.detected or origin.under_sheet:
+            return False
+        place, size = place_of(origin), size_of(origin)
+        direct = 0
+        for w, _, hole in self._stop:
+            hands = (w.hands.left, w.hands.right)
+            if hole or any(h is None or h.state != "free" for h in hands):
+                return False
+            if any(e.type in _HAND_EVENTS or e.type in _CHANGES or e.type in ("push", "sheet") for e in w.events):
+                return False
+            ws = next((s for s in w.stones if s.id == origin.id), None)
+            if (
+                ws is None
+                or ws.under_sheet
+                or ws.mode not in ("kept", "seen")
+                or not compatible(size, size_of(ws))
+                or dist(place, place_of(ws)) > min(NEAR, size[1] / 4)
+            ):
+                return False
+            if ws.mode == "seen" and ws.detected and not ws.uncertain and not any(h and h.untrusted for h in hands):
+                direct += 1
+                if direct == 2:
+                    return True
+            else:
+                direct = 0
+        return False
+
     def _begin(self, out: list[TrayFact]) -> None:
-        self._visit_seen.clear()
+        stop_seen, self._visit_seen = self._visit_seen, set()
+        self._edge_runs.clear()
         unheld = {s.id for s in self._stop[0][0].stones if s.mode not in _HELD and not s.under_sheet}
         ids = {s.id for s in self._stop[0][0].stones if s.id in unheld and s.detected}
         tr = self._tray
+        # a board change (4.6.1): since the last visit began, on BOARD_DIPS moving frames with no hand in play the
+        # camera saw directly fewer stones inside the arrived tray than BOARD_DIP of its level (BOARD_MIN at least). The
+        # gap between two boards passed under the camera, so the visit is a new board's even when the world handed its
+        # stones the last board's ids.
+        changed, self._dips = self._dips >= BOARD_DIPS, 0
         # a visit continues the open tray only on the camera's word (4.6.1): at least one of its first frame's detected
         # stones was seen on the tray, and nine tenths of those detected stones were, or nine tenths of all its stones
         # that no hand holds (a jolt can leave most of a board's stones only remembered and rename one of the few the
         # camera sees). A new board under the camera may carry many of the last board's world ids, and a board that
         # drove off may leave its stones remembered (not detected) where it stood.
-        if not (
+        if changed or not (
             tr is not None
             and len(ids & tr.ids) > 0
             and (10 * len(ids & tr.ids) >= 9 * len(ids) or 10 * len(unheld & tr.ids) >= 9 * len(unheld))
@@ -1585,14 +1826,26 @@ class TrayLedger:
             self._close(out)
             self._n += 1
             self._c.total += 1
-            self._tray = _Tray(n=self._n)
-        elif tr.arrived is not None:
+            prior_board = set(self._absent_before_stop) if tr is not None else set()
+            for ws in self._stop[0][0].stones:
+                # One or two missing transport grids may be a brief omission. A later direct sight in the
+                # buffered visit can establish presence at the original pose without treating it as an addition.
+                if ws.id in prior_board and self._absent_before_stop[ws.id] <= 2 and self._entry_sight(ws):
+                    prior_board.remove(ws.id)
+            self._tray = _Tray(
+                n=self._n, prior_board=prior_board, entry_seen=self._entry_seen - prior_board, paper=self._paper
+            )
+        elif tr.arrived is None:
+            # the same board moved on before it arrived: its entry goes on, with what the camera saw at its stops
+            tr.entry_seen.update((self._entry_seen | stop_seen) - tr.prior_board)
+        else:
             # the tray goes on after moving frames the rules never read: the stop's first frame counts as a busy and a
             # push frame, so no unseen run from before them is settled by a sight after them (4.6.1)
             self._unread(tr, self._stop[0][1].t)
             self._finish_blinks(tr)
             tr.last = None
             tr.missing_frames.clear()
+        self._entry_seen = set()
         self._on = True
         self._calm = self._quiet = 0
         self._visit_start = self._stop[0][1].g
@@ -1603,7 +1856,26 @@ class TrayLedger:
     def _frame(self, w: WorldLayer, ref: TrayPoint, out: list[TrayFact], hole: bool) -> None:
         tr = self._tray
         assert tr is not None
+        if self._paper:  # a tray has paper once it reads a frame after the session's first paper (4.6.14)
+            tr.paper = True
+        # A stone seen before motion, then absent as the next board entered, can reappear as a
+        # projected track. It belongs to the new tray only after a direct sight on this visit.
+        if tr.prior_board:
+            tr.prior_board.difference_update(
+                s.id for s in w.stones if observed_on_board(s.mode, s.detected, s.under_sheet)
+            )
+            if any(s.id in tr.prior_board for s in w.stones):
+                w = dataclasses.replace(w, stones=[s for s in w.stones if s.id not in tr.prior_board])
+        if tr.arrived is not None:  # the tray's level for a board change (4.6.1)
+            self._levels = [*self._levels[1 - BOARD_LEVEL :], self._seen_on(tr, w)]
+        self._observe_row_ends(tr, w, hole)
         t = ref.t
+        if tr.paper and (any(s.under_sheet for s in w.stones) or any(e.type == "sheet" for e in w.events)):
+            if tr.paper_spans and t - tr.paper_spans[-1][1] <= PAPER_GAP:
+                tr.paper_spans[-1][1] = t
+            else:
+                tr.paper_spans.append([t, t])
+        paper_now = self._paper_time(tr, t)
         by_id = {s.id: s for s in w.stones}
         tr.ids.update(s.id for s in w.stones if not s.under_sheet)
         self._visit_seen.update(s.id for s in w.stones if not s.under_sheet and s.detected)
@@ -1624,7 +1896,7 @@ class TrayLedger:
             )
             if not change:
                 # Two continuously observed stones inside the rectangle corroborate the stationary inventory.
-                x0, y0, x1, y1 = self._bounds
+                bounds = self._bounds
                 change = (
                     sum(
                         s.id in previous
@@ -1634,12 +1906,18 @@ class TrayLedger:
                         and not s.under_sheet
                         and not previous[s.id].under_sheet
                         and dist(place_of(s), place_of(previous[s.id])) <= NEAR
-                        and len(s.outline) >= 3
-                        and all(len(p) == 2 and x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in s.outline)
+                        and _outline_in_bounds(s, bounds)
                         for s in w.stones
                     )
                     < 2
                 )
+        if change and tr.paper and tr.arrived is None:
+            # while a papered board settles, the world retires for seconds what it only remembered of it (stones the
+            # camera has not seen at this stop): no change of the board the camera sees (4.6.14, Settling)
+            change = any(
+                e.type != "delete" or e.id is None or e.id in self._visit_seen or e.why in ("hand", "carried-away")
+                for e in changes
+            )
         self._quiet = 0 if any(e.type == "new" for e in events) else self._quiet + 1
         free = all(h is None or h.state == "free" for h in (w.hands.left, w.hands.right))
         untrusted = any(h is not None and bool(h.untrusted) for h in (w.hands.left, w.hands.right))
@@ -1693,6 +1971,7 @@ class TrayLedger:
                     del tr.store[wid]
                 tr.calm_world = w
                 self._arrive(tr, w, ref, out)
+                self._levels = [self._seen_on(tr, w)]  # the arrival frame begins the tray's level (4.6.1)
                 self._sheet_laid(tr, tr.stones, ref, out)
                 tr.arrival_links = {wid: s.id for wid, s in tr.link.items()}  # 4.6.12
                 tr.ids_at_arrival = set(tr.ids)
@@ -1743,8 +2022,24 @@ class TrayLedger:
                     if u is not None and u.freed:
                         self._freed_push(tr, u, ref)
                 continue
-            if _hand_touch(e):
+            counted = _hand_touch(e) and (not paper_now or self._manual(w, e))
+            if counted:
+                if e.type == "lift":
+                    s.carry_from = (s.hand_t, t)
                 s.hand_t = t
+            elif e.type == "lift":
+                s.carry_from = None
+            elif (
+                paper_now
+                and e.type == "drop"
+                and s.carry_from is not None
+                and s.hand_t == s.carry_from[1]
+                and not self._trusted_hands(w, e)
+            ):
+                # a carry that a hand the world does not see or trust drops (holding paper or a tool) held no stone of
+                # the tray: its lift touched nothing, and a later touch stands; a trusted hand that drops it off the
+                # board carried it off (4.6.14)
+                s.hand_t = s.carry_from[0]
             if e.type in _HANDLED:
                 s.handled = s.lifted = True
                 s.disturbed = s.touched = ref.g
@@ -1811,7 +2106,7 @@ class TrayLedger:
         for ws in w.stones:
             if ws.id in tr.link or ws.id in tr.unid or ws.mode in _HELD or ws.under_sheet:
                 continue
-            if inside_board(tr.board, place_of(ws)):
+            if tr.contains(ws):
                 tr.unid[ws.id] = _Unid(born=ref, place=place_of(ws), size=size_of(ws))
         for wid in sorted(tr.unid):
             found = by_id.get(wid)
@@ -1837,7 +2132,7 @@ class TrayLedger:
                 u.boundary = None
             if found.detected:
                 if u.boundary is not None:
-                    u.boundary.latest = found
+                    u.boundary.latest = (w.g, found)
                 old = anchor_stones.get(wid)
                 if (
                     anchor is not None
@@ -1852,7 +2147,7 @@ class TrayLedger:
                 ):
                     neighbourhood = self._blink_neighbours(old, anchor.stones, include_kept=True)
                     if self._blink_neighbours(found, w.stones, include_kept=True) <= neighbourhood:
-                        u.boundary = _BoundarySight(ref.g - 1, t, found, found, neighbourhood)
+                        u.boundary = _BoundarySight(ref.g - 1, t, found, (w.g, found), neighbourhood)
                 u.detections = min(2, u.detections + 1)
                 u.place = place_of(found)
             u.size = size_of(found)
@@ -1894,19 +2189,47 @@ class TrayLedger:
             for s in tr.stones:
                 s.calm_place = self._observed_place(s, by_id)
 
+    def _observe_row_ends(self, tr: _Tray, w: WorldLayer, hole: bool) -> None:
+        """Corroborate an individual stone beyond the inferred board while its exposed row holds still."""
+        if self._bounds is None:
+            return
+        previous = self._edge_runs
+        self._edge_runs = {}
+        board = tr.board or (w.draw.board if w.draw else None)
+        if board is None:
+            return
+        anchors, beyond = [], []
+        for ws in w.stones:
+            if ws.uncertain or not observed_on_board(ws.mode, ws.detected, ws.under_sheet):
+                continue
+            if not _outline_in_bounds(ws, self._bounds):
+                continue
+            if inside_board(board, place_of(ws)):
+                anchors.append(ws)
+            else:
+                beyond.append(ws)
+        for ws in beyond:
+            neighbours = _row_neighbours(ws, anchors)
+            if not neighbours:
+                continue
+            place = place_of(ws)
+            key = (ws.id, *neighbours)
+            first, count = previous.get(key, (place, 0))
+            if hole or dist(first, place) > NEAR:
+                first, count = place, 0
+            self._edge_runs[key] = first, count + 1
+            if count + 1 >= CALM:
+                tr.row_ends[ws.id] = place
+
     def _same_exposed_layer(self, tr: _Tray, w: WorldLayer, ref: TrayPoint) -> bool:
         """The observed, uncovered part of a bounded stationary layer remains in the same places."""
         if self._bounds is None or tr.last is None or tr.last[1].g + 1 != ref.g:
             return False
-        x0, y0, x1, y1 = self._bounds
+        bounds = self._bounds
 
         def visible(stone: StoneView) -> bool:
             return (
-                stone.mode == "seen"
-                and stone.detected
-                and not stone.under_sheet
-                and len(stone.outline) >= 3
-                and all(len(p) == 2 and x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in stone.outline)
+                stone.mode == "seen" and stone.detected and not stone.under_sheet and _outline_in_bounds(stone, bounds)
             )
 
         before = {
@@ -2040,25 +2363,47 @@ class TrayLedger:
         tr.arrived = ref
         tr.board = None if w.draw is None else w.draw.board
         st = stamp(ref.wall, ref.t, self._session)
+        edge_at: list[Place] = []
         for ws in w.stones:
-            if (
-                ws.mode in _HELD
-                or (ws.under_sheet and ws.id not in self._visit_seen)
-                or not inside_board(tr.board, place_of(ws))
-            ):
+            covered_unseen = ws.under_sheet and ws.id not in self._visit_seen and ws.id not in tr.entry_seen
+            if ws.mode in _HELD or covered_unseen:
                 continue
+            inside = tr.contains(ws)
+            if not (inside or self._at_board_edge(tr, ws)) or self._off_bounds(tr, ws):
+                continue
+            if not inside:
+                edge_at.append(place_of(ws))
             s = self._new(tr, f"{st}-{tr.n}-{ws.id}", ws, ref)
             s.under_sheet = ws.under_sheet
             s.calm_place = s.place if ws.detected and not ws.under_sheet else None
             tr.stones.append(s)
             tr.link[ws.id] = s
+        tr.edge_at, tr.edge_bounds = edge_at, self._bounds
         self._c.arrived += 1
         self._c.stones += len(tr.stones)
         self._fact("arrived", tr, None, ref, out, stones=len(tr.stones))
         self._snapshot(tr, ref)
 
+    def _at_board_edge(self, tr: _Tray, ws: StoneView) -> bool:
+        """On a camera with paper and tray bounds, a stone whose outline lies inside the bounds and whose place lies at
+        most EDGE_D of its short side past the arrival's board: the drawn board eases after a board that has just
+        stopped and cuts off its leading row (4.6.14, The board's edge). The arrival keeps the places of the stones it
+        takes so (`edge_at`): on later frames a stone at the edge within NEAR of one of them is inside the board."""
+        return tr.paper and _at_edge(tr.board, self._bounds, ws)
+
+    def _off_bounds(self, tr: _Tray, ws: StoneView) -> bool:
+        """On a camera with paper, a stone the camera does not see now (remembered: not detected; or covered, unless the
+        camera saw it directly at this stop) whose outline does not lie inside the camera's tray bounds (`_outside`):
+        memory the paper handling or the moving board left off the pallet, or a stone the world carried past the
+        pallet's edge under paper, not a stone of this board (4.6.14). Without bounds or paper no stone is left out."""
+        if not tr.paper or (ws.detected and not ws.under_sheet):
+            return False
+        return not (ws.under_sheet and ws.id in self._visit_seen) and self._outside(ws)
+
     @staticmethod
-    def _new(tr: _Tray, sid: str, ws: StoneView, born: TrayPoint) -> _Stone:
+    def _new(tr: _Tray, sid: str, ws: StoneView, born: TrayPoint, source_g: int | None = None) -> _Stone:
+        polygon = ws.outline
+        valid = _valid_outline(polygon)
         return _Stone(
             id=_unique_id(tr, sid),
             index=len(tr.stones),
@@ -2071,6 +2416,14 @@ class TrayLedger:
             born=born,
             first_place=place_of(ws),
             first_world=ws.id,
+            first_footprint=StoneFootprint(
+                ws.id,
+                born.g if source_g is None else source_g,
+                tuple((p[0], p[1]) for p in polygon) if valid else (),
+                observed_on_board(ws.mode, ws.detected, ws.under_sheet),
+                ws.under_sheet,
+                ws.outline_evidence,
+            ),
         )
 
     @staticmethod
@@ -2093,6 +2446,37 @@ class TrayLedger:
         s.world, s.status, s.lost_t, s.lost_k = None, "lost", ref.t, tr.k
         s.lost_g, s.lost_by_look = ref.g, False
         s.lost_calm_t = tr.settle_t
+
+    @staticmethod
+    def _paper_time(tr: _Tray, t: float) -> bool:
+        """Paper time at t, read as the frame at t comes: the tray's latest frame with paper (`paper_spans`) is at most
+        PAPER_GAP before it (4.6.14)."""
+        return bool(tr.paper_spans) and t - tr.paper_spans[-1][1] <= PAPER_GAP
+
+    @staticmethod
+    def _hands_of(w: WorldLayer, e: WorldEvent) -> tuple[HandState | None, ...]:
+        """The hands an event names by its side (`both`: both hands; none without a side)."""
+        left, right = w.hands.left, w.hands.right
+        named: dict[str, tuple[HandState | None, ...]] = {"left": (left,), "right": (right,), "both": (left, right)}
+        return named.get(e.side or "", ())
+
+    @classmethod
+    def _trusted_hands(cls, w: WorldLayer, e: WorldEvent) -> bool:
+        """The event names hands, and the world sees and trusts each one (not `untrusted`: not holding paper or a
+        tool)."""
+        hands = cls._hands_of(w, e)
+        return bool(hands) and all(h is not None and not h.untrusted for h in hands)
+
+    @classmethod
+    def _manual(cls, w: WorldLayer, e: WorldEvent) -> bool:
+        """In paper time a hand event on a stone is a manual action only from hands the world trusts on the board
+        (`_trusted_hands`, none `away`) handling or pushing it: paper handling moves hands over every stone, and paper
+        laid on a stone empties its slot to the eye. A `delete` names no hand, so none counts (4.6.14)."""
+        return (
+            e.type != "delete"
+            and cls._trusted_hands(w, e)
+            and all(h is not None and not h.away for h in cls._hands_of(w, e))
+        )
 
     @staticmethod
     def _hand_took(s: _Stone) -> bool:
@@ -2504,8 +2888,9 @@ class TrayLedger:
                 and not u.resized
                 and not tr.relinked
                 and not any(compatible(u.size, z) for z in doubtful)
+                and not (tr.paper and (self._twin(tr, place_of(found)) or self._outside(found)))
             ):
-                self._mint(tr, wid, u, found, True, ref, out)
+                self._mint(tr, wid, u, found, True, ref, out, source_g=w.g)
         # 5. the snapshot
         self._snapshot(tr, ref)
 
@@ -2586,12 +2971,7 @@ class TrayLedger:
                 old = s.world
                 del tr.link[old]
                 ws0 = by_id.get(old)
-                if (
-                    old not in claimed
-                    and ws0 is not None
-                    and ws0.mode not in _HELD
-                    and inside_board(tr.board, place_of(ws0))
-                ):
+                if old not in claimed and ws0 is not None and ws0.mode not in _HELD and tr.contains(ws0):
                     tr.unid[old] = _Unid(born=ref, place=place_of(ws0), size=size_of(ws0), freed=True)
             ws = tr.point.get(c, by_id.get(c))
             assert ws is not None
@@ -2643,7 +3023,9 @@ class TrayLedger:
             (dist(u.place, s.place), s.index, wid)
             for s in lost
             for wid, u in tr.unid.items()
-            if compatible(u.size, s.size) and dist(u.place, s.place) <= LEAVE_D and self._same_stone(tr, s, wid, u)
+            if compatible(u.size, s.size)
+            and dist(u.place, s.place) <= LEAVE_D
+            and (self._same_stone(tr, s, wid, u) or self._paper_pair(tr, s, wid, u))
         )
         used_s: set[int] = set()
         used_w: set[int] = set()
@@ -2656,10 +3038,15 @@ class TrayLedger:
             self._relink(tr, tr.stones[i], wid, by_id, False, why, "matched_at_leaving", ref, out)
         for s in tr.stones:
             if s.status == "lost":
-                if s.sheet_loss:
+                if s.sheet_loss or self._kept_by_paper(tr, s):
+                    # on a camera with paper only a hand takes a stone off (4.6.14): a track that ended with no
+                    # hand on it leaves the stone on, not sure
                     s.status = "on"
                     if s.sure:
-                        self._unsure(tr, s, "its track ended when the paper lifted", "unseen", ref, out)
+                        why = "its track ended " + (
+                            "when the paper lifted" if s.sheet_loss else "with no hand taking it"
+                        )
+                        self._unsure(tr, s, why, "unseen", ref, out)
                     continue
                 s.status, s.certain, s.left_now = "removed", False, True
                 tr.unclear += 1
@@ -2668,15 +3055,16 @@ class TrayLedger:
                 self._fact("removed", tr, s, ref, out, certain=False, why=why, code="not_found")
         for wid in sorted(tr.unid):
             found = by_id.get(wid)
+            source_g = w.g
             sight = tr.unid[wid].boundary
             if found is not None and not found.detected and sight is not None and sight.anchor_g == ref.g:
-                found = sight.latest
+                source_g, found = sight.latest
             kept = False
             if found is not None and not found.detected:
                 # detected, not held, in the leaving point's world: positive evidence too (no hand worked since)
                 at = tr.point.get(wid)
                 if at is not None and at.detected and at.mode not in _HELD:
-                    found = at
+                    found, source_g = at, ref.g
                 elif (
                     at is not None
                     and at.mode not in _HELD
@@ -2684,12 +3072,57 @@ class TrayLedger:
                 ):
                     # kept, not held, in the leaving point's world, less than OVERLAP of its box under another unheld
                     # stone's: the world kept it on the tray although the model did not box it there (version 7)
-                    found, kept = at, True
-            if found is not None and (found.detected or kept):
-                self._mint(tr, wid, tr.unid[wid], found, False, ref, out)
+                    found, source_g, kept = at, ref.g, True
+            if found is None or not (found.detected or kept):
+                continue
+            # on a camera with paper what the world only remembers is no evidence of one more stone, and neither is a
+            # stone seen again (a twin) or one outside the tray bounds (4.6.14)
+            if tr.paper and (kept or self._twin(tr, place_of(found)) or self._outside(found)):
+                continue
+            self._mint(tr, wid, tr.unid[wid], found, False, ref, out, source_g=source_g)
         tr.open = self._open_account(tr, w)
         tr.unid = {}
         self._snapshot(tr, ref)
+
+    def _paper_pair(self, tr: _Tray, s: _Stone, wid: int, u: _Unid) -> bool:
+        """A lost stone that stays on (`_kept_by_paper`) is the unidentified stone W at its place (within TWIN_D of its
+        short side) unless their looks disagree (below T_DIFF over at least N_ID cells): paper handling marks hands all
+        over the board, which says nothing of this stone (4.6.14)."""
+        if not self._kept_by_paper(tr, s) or dist(u.place, s.place) > TWIN_D * s.size[1]:
+            return False
+        e = tr.store.get(wid)
+        x = self._chain_score(tr, s, e) if e is not None and s.chain else None
+        return x is None or x[1] < N_ID or x[0] >= T_DIFF
+
+    def _kept_by_paper(self, tr: _Tray, s: _Stone) -> bool:
+        """A lost stone stays on the tray: on a camera with paper only a hand takes a stone off (4.6.14), and no
+        hand touched it (`_hand_took`; in paper time only a trusted hand on the board counts, `_manual`)."""
+        return tr.paper and not self._hand_took(s)
+
+    def _seen_on(self, tr: _Tray, w: WorldLayer) -> int:
+        """The stones of world `w` the camera sees directly on tray `tr` (4.6.1, a board change): observed on the board
+        (`observed_on_board`), inside the tray (`_Tray.contains`) and, on a camera with tray bounds, with their outline
+        inside the bounds (`_outside`)."""
+        return sum(
+            1
+            for s in w.stones
+            if observed_on_board(s.mode, s.detected, s.under_sheet) and tr.contains(s) and not self._outside(s)
+        )
+
+    def _outside(self, ws: StoneView) -> bool:
+        """The stone's outline does not lie inside the camera's tray bounds, BOUNDS_SLACK allowed (never without bounds
+        or a usable outline, `_valid_outline`)."""
+        if self._bounds is None or not _valid_outline(ws.outline):
+            return False
+        x0, y0, x1, y1 = self._bounds
+        m = BOUNDS_SLACK
+        return not _outline_in_bounds(ws, (x0 - m, y0 - m, x1 + m, y1 + m))
+
+    @staticmethod
+    def _twin(tr: _Tray, p: Place) -> bool:
+        """On a camera with paper, an unidentified stone within TWIN_D of the short side of a tray stone on the tray
+        from that stone is that stone seen again, not one more (4.6.14)."""
+        return tr.paper and any(o.status == "on" and dist(p, o.place) <= TWIN_D * o.size[1] for o in tr.stones)
 
     def _same_stone(self, tr: _Tray, s: _Stone, wid: int, u: _Unid) -> bool:
         """The leaving's evidence (4.6.1, Leaving; 4.6.7, step 4) that the unidentified world stone W is the lost tray
@@ -2708,9 +3141,18 @@ class TrayLedger:
         )
 
     def _mint(
-        self, tr: _Tray, wid: int, u: _Unid, ws: StoneView, certain: bool, ref: TrayPoint, out: list[TrayFact]
+        self,
+        tr: _Tray,
+        wid: int,
+        u: _Unid,
+        ws: StoneView,
+        certain: bool,
+        ref: TrayPoint,
+        out: list[TrayFact],
+        *,
+        source_g: int,
     ) -> None:
-        s = self._new(tr, f"{stamp(u.born.wall, u.born.t, self._session)}-{tr.n}-{wid}", ws, u.born)
+        s = self._new(tr, f"{stamp(u.born.wall, u.born.t, self._session)}-{tr.n}-{wid}", ws, u.born, source_g)
         s.sure, s.added, s.certain = certain, True, certain
         s.doubted, s.unid_rec, s.added_now = not certain, u, not certain
         tr.stones.append(s)
@@ -2738,7 +3180,7 @@ class TrayLedger:
         for wid in [wid for wid in store if wid not in by_id]:
             del store[wid]
         for ws in w.stones:
-            if ws.under_sheet or ws.mode in _HELD or not inside_board(tr.board, place_of(ws)):
+            if ws.under_sheet or ws.mode in _HELD or not tr.contains(ws):
                 continue
             c = usable_look(ws.look)
             if c is not None:
@@ -2819,7 +3261,7 @@ class TrayLedger:
                     or x is None
                     or not x.taken
                     or not self._fresh(tr, x, by_id)
-                    or not inside_board(tr.board, place_of(o))
+                    or not tr.contains(o)
                     or not compatible(size_of(o), size)
                 ):
                     continue
@@ -2878,7 +3320,7 @@ class TrayLedger:
         cols: list[StoneView] = []
         for ws in w.stones:
             wid = ws.id
-            if ws.under_sheet or ws.mode in _HELD or not inside_board(tr.board, place_of(ws)):
+            if ws.under_sheet or ws.mode in _HELD or not tr.contains(ws):
                 continue
             e = store.get(wid)
             if e is None or not e.taken or not self._fresh(tr, e, by_id):
@@ -3010,7 +3452,7 @@ class TrayLedger:
             w0 = s.world
             tr.link.pop(w0, None)
             ws0 = by_id.get(w0)
-            if ws0 is not None and ws0.mode not in _HELD and inside_board(tr.board, place_of(ws0)):
+            if ws0 is not None and ws0.mode not in _HELD and tr.contains(ws0):
                 tr.unid[w0] = _Unid(born=ref, place=place_of(ws0), size=size_of(ws0), freed=True)
         u = tr.unid.pop(wid, None)
         ws = by_id[wid]
@@ -3054,10 +3496,7 @@ class TrayLedger:
         free = [
             ws
             for ws in w.stones
-            if not ws.under_sheet
-            and ws.mode not in _HELD
-            and inside_board(tr.board, place_of(ws))
-            and ws.id not in sure_world
+            if not ws.under_sheet and ws.mode not in _HELD and tr.contains(ws) and ws.id not in sure_world
         ]
         stone_on = {s.world: s.id for s in tr.stones if s.status == "on"}
         entries: list[TrayOpen] = []

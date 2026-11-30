@@ -11,10 +11,10 @@ from typing import Any
 
 import pytest
 
-from pdigger_factory_sdk import Frame, InterpreterCore, Replay, Summary, TrayFact
+from pdigger_factory_sdk import Frame, InterpreterCore, Replay, Summary, Tray, TrayFact
 from pdigger_factory_sdk.models import ClockEvent, WorldEvent
 from pdigger_factory_sdk.testing import FakeFactory
-from pdigger_factory_sdk.trays import TrayCounts, stamp
+from pdigger_factory_sdk.trays import TrayCounts, observed_on_board, stamp
 
 from .support import client, golden, recording, recording_lines, text_of
 
@@ -31,6 +31,40 @@ def clocked_core(**options: Any) -> InterpreterCore:
     line = next(x for x in recording_lines(SYNTH) if x.get("sse") == "clock")
     core.clock(ClockEvent.from_json(line["data"]))
     return core
+
+
+@pytest.mark.parametrize("name", [SYNTH, "dry1-0018-0153"])
+def test_archived_footprints_keep_source_identity_geometry_and_visibility(name: str) -> None:
+    core = InterpreterCore(trays_kept=None)
+    by_grid = {}
+    for update in Replay.open(recording(name)).updates(core=core):
+        frame = update.frame
+        if frame is not None and frame.world is not None and not frame.world.rev:
+            by_grid[frame.session, frame.g] = frame.world
+    retired = False
+    for tray in core.trays():
+        archive = tray.footprints()
+        for stone in tray.stones:
+            footprint = archive[stone.id]
+            world = by_grid[tray.session, footprint["g"]]
+            source = next(s for s in world.stones if s.id == footprint["world_id"])
+            assert footprint["outline"] == source.outline
+            assert footprint["space"] == "native_px"
+            assert footprint["observed"] == observed_on_board(source.mode, source.detected, source.under_sheet)
+            assert footprint["under_sheet"] == source.under_sheet
+            retired |= stone.world_id != footprint["world_id"]
+            footprint["outline"].clear()
+            assert tray.footprints()[stone.id]["outline"] == source.outline
+    assert retired
+
+
+def test_board_pose_correction_and_motion_do_not_hide_direct_detections() -> None:
+    for mode in ("seen", "transit", "pushed", "placed"):
+        assert observed_on_board(mode, True)
+        assert not observed_on_board(mode, False)
+        assert not observed_on_board(mode, True, under_sheet=True)
+    for mode in ("carry", "kept", "hinge"):
+        assert not observed_on_board(mode, True)
 
 
 def test_fixed_tray_area_only_excludes_unseen_background_retirements_from_settling() -> None:
@@ -80,6 +114,18 @@ def test_fixed_tray_area_only_excludes_unseen_background_retirements_from_settli
     assert arrival(bounds, outside[:2]) == arrival(bounds, [[120.0], *outside[1:]]) == 7
     with pytest.raises(ValueError, match="tray_bounds"):
         InterpreterCore(tray_bounds=(10, 0, 10, 20))
+
+
+def test_a_station_that_lays_paper_gives_every_tray_paper() -> None:
+    def trays(paper: bool) -> list[Tray]:
+        core = InterpreterCore(paper=paper)
+        for frame in synthetic_frames():
+            core.feed(frame)
+        core.end()
+        return core.trays()
+
+    assert all(tray.paper for tray in trays(True))
+    assert not any(tray.paper for tray in trays(False))
 
 
 def test_a_tray_as_values() -> None:

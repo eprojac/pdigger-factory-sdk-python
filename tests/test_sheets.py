@@ -58,8 +58,15 @@ def test_sheets_leave_with_their_board() -> None:
     assert not first_report.removed
     assert second_report
     assert [f.code for f in second_report.sheet_facts] == ["sheet_laid", "sheet_lifted"]
-    assert len(second_report.removed) == 1
-    assert second_report.removed[0].stone.endswith("-14")
+    # stone 14 left the world with no hand taking it: on a camera with paper only a hand takes a stone off, so it stays
+    # on, not sure (4.6.14)
+    assert not second_report.removed
+    (kept,) = (s for s in second.stones if s.id.endswith("-14"))
+    assert (kept.status, kept.sure, kept.world_id) == ("on", False, None)
+    assert [(f.stone, f.code, f.why) for f in second.facts if f.kind == "unsure"] == [
+        (kept.id, "unseen", "its track ended with no hand taking it")
+    ]
+    assert all(tray.paper for tray in result.trays)
     assert all(s.world_id != 5 for s in second.stones)
     assert third_report
     assert third_report.complete

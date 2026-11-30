@@ -597,9 +597,36 @@ otherwise the open tray leaves (its account, below) and the next tray opens: tra
 When a visit continues a tray that has arrived, the moving frames before it were not read (presence questions, below). A
 session change and `finish()` make the open tray leave.
 
+**A board change.** The camera's word does not count after a board change (Python SDK 1.2.7, untrusted hands 1.2.8;
+the other SDKs follow). The stones the camera sees directly inside a tray on a frame are the frame's world stones,
+whichever tray stones they stand for or none, observed on the board (mode `seen`, `transit`, `pushed` or `placed`,
+`detected`, not `under_sheet`) that lie inside the tray (`inside_board` of the board the world drew at its arrival, a
+row's end or a place at the board's edge, 4.6.14) and, on a camera with tray bounds, whose outline does not lie outside
+the bounds (BOUNDS_SLACK allowed; a stone without a usable outline counts). An arrived tray's *level* is the lower
+median of their numbers on its latest 5 frames the rules read from its arrival frame on (fewer while it has read
+fewer). A *dip* is a `moving` frame (not `settling`) on which no hand is in play (each world hand is `free`, absent, or
+`untrusted` and holding no stone, and there is no hand event: `lift`, `hinge`, `carry`, `place`, `drop`, `gone`, or
+`push` with a `side`),
+the level is at least 10, and the camera sees fewer stones directly inside the open tray than 0.7 times the level. A
+moving frame is counted on the world as it comes: a stone of the tray's prior board (below) the camera sees directly
+counts. A hand the world does not trust (`untrusted`: its joints look false) is no hand here, unlike in a busy frame
+(presence questions, below): on a camera whose next board slides in at about one stone pitch a frame the world flags
+such hands on the frames where the gap between two boards passes. A hand that holds a stone (its `stone` set) is in
+play whatever its joints look like: a worker carrying a stone off a moving board hides the board's stones with the
+arm. After 2 dips since the last visit began, the visit is
+a new board's: the open tray leaves and the next tray opens, whatever the camera's word. No frame is a dip on a camera
+with paper or, in a session whose world reports paper (4.6.14), from its first frame with paper (a covered stone or a
+`sheet` event) on: a sheet takes stones out of direct sight, and the paper rules decide. Dips counted before that frame
+still count at the next visit's start. On that plant camera the world handed the next board's stones the last board's
+world ids, nine tenths of them had been seen on the tray, and the two boards made one tray (11 of an hour's 221 trays,
+each with false removals at its leaving). Over that hour the rule ended the tray at 208 of the 211 visits after an
+arrived tray (2 to 13 dips, at levels of 32 to 46) and the camera's word ended it at the other 3. A board the camera
+sees fewer than 10 of its stones directly (a board of six kerbs) is left to the rules above.
+
 **Calm moments.** `calm` and `quiet` are 0 before a visit's first frame, and each frame of the visit sets them: `calm`
 to `calm + 1` when both world hands are `free` (or absent) and the frame has no hand event (`lift`, `hinge`, `carry`,
-`place`, `drop`, `gone`, or `push` with a `side`) and no `new`, `delete` or `split`, else to 0; `quiet` to 0 when the
+`place`, `drop`, `gone`, or `push` with a `side`) and no `new`, `delete` or `split` (a tray with paper that has not
+arrived reads some deletes as none: 4.6.14), else to 0; `quiet` to 0 when the
 frame has a `new`, else to `quiet + 1`. A *calm moment* is a frame where `calm` becomes 3; a *calm frame* is one with
 `calm >= 3`. A tray's *last calm moment* is its last snapshot (the settle, step 4; the arrival's is the first): what
 happens on that frame before the snapshot, a loss included, comes before it.
@@ -614,8 +641,9 @@ calm-frame look work. Process events, ordinary identity rules and the quiet coun
 sighting, place or identity link.
 
 Track a separate run of otherwise quiet observations within each static visit. A frame advances this run when the
-hands are free or absent and trusted, no stone is held, no hand event, push, new, delete or split occurs, and no
-unread frame intervened. Any other frame ends the run. If the third frame of the run is withheld from the inventory
+hands are free or absent and trusted, no stone is held, no hand event, push, new, delete or split occurs (a delete
+that a tray with paper reads as none before it arrives is none here too: 4.6.14, Settling), and no unread frame
+intervened. Any other frame ends the run. If the third frame of the run is withheld from the inventory
 snapshots, retain a reading for every sure on-tray stone whose linked world row explicitly says `detected=false`.
 If a previous withheld third frame in another run recorded the same linked world id as undetected, apply the
 ordinary `unseen` doubt with no presence watch before replacing the reading. A settle that tests the stone in a
@@ -647,11 +675,25 @@ therefore never a certain sight at closing.
 
 **Arrival.** A tray arrives at the first frame of its visits with `calm >= 3`, `quiet >= 5` and
 `stats.confirmed == stats.stones`. Its board is that frame's `world.draw.board`. Every world stone of that frame that is
-not held and is inside the board becomes a tray stone, sure, standing for that world stone (its *link*), in world order;
-its stamp (below), `born`, first-seen and last-seen times are the arrival frame's. Tray fact `arrived`. The arrival frame
-is the tray's first calm moment (its snapshot, below) and its first latest calm frame (the leaving point, below). *Tray
-order* is the order in which tray stones are made: the arrival's in world order, then each later one as it is added (the
-settle, step 3; the leaving).
+not held and is inside the board (on a tray with paper, at its edge too: 4.6.14) becomes a tray stone, sure, standing
+for that world stone (its *link*), in world order; its stamp (below), `born`, first-seen and last-seen times are the
+arrival frame's. Tray fact `arrived`. The arrival frame is the tray's first calm moment (its snapshot, below) and its
+first latest calm frame (the leaving point, below). *Tray order* is the order in which tray stones are made: the
+arrival's in world order, then each later one as it is added (the settle, step 3; the leaving).
+
+**The prior board.** On each frame whose motion is not `static`, the ledger notes the world ids it observed on the
+last still frame (mode `seen`, `transit`, `pushed` or `placed`; detected; not covered) that the moving frame's world
+does not list, each with the number of consecutive moving frames it has been missing; the first still frame after
+motion clears the note when it observes no id the last still frame did not (the belt only jolted the same board). When
+a stop becomes the visit of a new tray while the last board's tray is still open, the ids noted on the world's last
+moving frame are the new tray's *prior board*: its rules read every frame without those stones, and its entry (4.6.14)
+gathers none of them, until the camera observes the stone so on a frame of the visit; then it joins as any other stone.
+A stone missing for at most two moving frames that the stop's first frame shows `kept`, not detected and not covered,
+joins at the visit's start when, from that frame on, the stop's frames show it `kept` or `seen` at that frame's place
+(within NEAR or a quarter of its short side, whichever is less, with a compatible size and not covered), with free
+hands, no unread frame and no hand event, `new`, `delete`, `split`, `push` or `sheet`, until two consecutive frames read
+it directly (`seen`, detected, not uncertain, no `untrusted` hand). So a track the world projects back to where a
+departing stone stood makes no false arrival. This holds with paper too.
 
 **Tray stone ids**: `{stamp}-{tray}-{world id}`: `stamp` = when the stone was first seen on the tray, the frame's
 `wall` in UTC to the tenth, `YYYYMMDDTHHMMSS.dZ` (`n = floor(wall*10 + 0.5)`, `d = n % 10`, the date and time of
@@ -739,7 +781,15 @@ there (jul30, about 3110 to 3429 s): each board that passes is a tray of its own
 a board that drove off which the world still remembers when the next stop becomes a visit arrive on that visit's tray,
 and leave it as unclear removals when the world drops them (a plant camera, 2026-11-26: a 6.8 s stop of the empty
 conveyor became a tray, on for 0.8 s, with three unclear removals). A jolt after which the stop's first frame detects none of the
-board's stones opens a new tray with the same board.
+board's stones opens a new tray with the same board, and so does a jolt on two of whose moving frames, with no hand in
+play, the camera sees fewer than 0.7 of the tray's level directly (a board change, 4.6.1). A board change is left to
+the camera's word when fewer than two of its moving frames are dips: while a hand is in play over the board through the
+move, when the board moves for a single moving frame, or when its moving frames fall in frames the rules could not read
+(`skipped`; a hole that covers the whole move leaves the visit going on). Hands over the standing board lower the
+level, which is read on the tray's own frames, so a board change soon after them needs a deeper dip. A move of the same
+board that carries a row of its stones past the board the world drew at the arrival takes that row out of the tray, as
+the gap to the next board does: two such moving frames end the tray, and the stop that follows is a new tray of the
+same board.
 
 Known limits of the leaving (the same check, 2026-11-23). In dry1, dry2 and aug28 every stone that left is reported
 removed, certain or unclear (before the leaving's evidence rule, the pairing had passed six of them in dry1 and dry2 to
@@ -1558,10 +1608,11 @@ arrived and has not left breaks C1. The list holds each broken code once, in asc
     `removed` and `unclear` count the tray's facts as 4.6.1 defines them;
   - `open` holds one entry for each open stone (4.6.8), in tray order.
 - **C6** All linked stones on the tray have distinct world ids. A stone can leave with a null world id only
-  when its identity is uncertain, its cover is clear and a recorded paper lift names it (4.6.14).
+  when its identity is uncertain, its cover is clear and either a recorded paper lift names it or the tray has paper
+  (4.6.14).
 - **C7** The open entries:
   - each entry has codes from 4.6.8's lists, and a candidate list that is not empty and repeats no entry;
-  - an `unsure` entry starts with its linked world stone, or with `unseen` when a paper lift left it unlinked;
+  - an `unsure` entry starts with its linked world stone, or with `unseen` when paper left it unlinked (4.6.14);
   - every tray stone entry holds `gone`;
   - a `removed` entry ends with `unseen`, and an `added` entry ends with `new`.
 - **C8** No candidate is a sure tray stone, a stone removed for certain, or a world stone linked to a sure stone.
@@ -1758,13 +1809,15 @@ and confirms the others it pairs: 11 removed, 13 added, 8 moved, 1 not sure.
 
 Some cameras report `under_sheet` on a stone that stays on its board under paper. A detection through the paper gives
 no evidence about the stone's place or identity. The tray keeps its existing certainty and pauses the unseen count.
-A covered stone joins an arriving board only if this visit previously saw it uncovered. Covered stones are excluded
+A covered stone joins an arriving board only if this visit previously saw it uncovered (on a tray with paper, also
+if its entry did: below). Covered stones are excluded
 from shape, appearance and vacant-slot comparisons. The first calm observation of newly covered tray stones emits a
 `sheet_laid` fact with the frame time and sorted tray ids. The same point is available as `sheet_since`.
 
 When a stone becomes uncovered, its cover flag clears. A `sheet_lifted` fact names the affected tray stones.
 During a stationary visit, paper can lift from just part of a board. The same tray continues if the lift names all
-of its covered ids retired in that packet and the input is continuous. At least two other stones already linked to this tray must
+of its covered ids retired in that packet (on a tray with paper, whether or not it names them: below) and the
+input is continuous. At least two other stones already linked to this tray must
 still be under paper at their previous places (within NEAR, 0.12 board units). The affected stones can be linked again by the ordinary identity rules. If a track remains unresolved
 at departure, the tray keeps the stone in its inventory with uncertain identity. A paper retirement alone supplies
 no evidence of a worker removal.
@@ -1777,6 +1830,72 @@ in seen mode. This lets a worker lift the last section of paper while the expose
 Other sheet deletions of known covered stones close the tray at that packet, including a whole layer retiring on a
 static frame. The departing tray retains its inventory and records any explicit lift. The next visit begins a fresh
 tray. A deletion of a stone the tray never observed under paper follows the ordinary accounting rules.
+
+A tray has paper (`Tray.paper`) when it read a frame at or after the first one in the session whose world reported
+paper: a stone `under_sheet` or a `sheet` event. The frames a stop holds until it becomes a visit (STOP_MIN) are read
+then, so they have paper when any frame fed by then reported it. A station whose camera lays paper can say so
+(`InterpreterCore(paper=True)`): every tray of its sessions then has paper. Paper handling moves hands over every stone,
+empties slots to the eye and hides whole rows, so on such a tray (Python SDK 1.2.3; the settling, the board's edge and
+covered stones off the bounds 1.2.5; the other SDKs follow this section):
+
+- **Settling.** Until the tray arrives, a `delete` of a world stone the camera has not seen directly at this stop
+  (detected, not covered, on a frame of the visit so far) is no change for `calm` nor for the run of otherwise quiet
+  observations (4.6.1), unless its why is `hand` or `carried-away`: while the paper goes on, the world retires for
+  seconds what it only remembered of the board (a stone carried past its edge, one it no longer finds under the paper,
+  a second record of a stone), and waiting for that pushed the arrival into the paper handling, when whole rows are
+  covered. The arrival takes what the world holds on its frame; a stone of it that the world retires later without a
+  hand stays on, not sure (Removal only by hand).
+- **Entry.** A covered stone also joins an arriving board when the camera saw it directly (detected, not covered, not
+  held) in the moving frames since the last stop, unless it is a stone of the prior board (4.6.1). A board that stops
+  and moves on before it arrives keeps gathering its entry, with what the camera saw directly at its earlier stops.
+- **Memory.** When its outline does not lie inside the configured tray bounds (BOUNDS_SLACK, 10 pixels, allowed), the
+  arrival leaves out a remembered stone (not detected, not covered), whenever the camera saw it, and a covered stone
+  the camera has not seen directly at this stop (detected, not covered, on a frame of the visit so far). An outline
+  that is not at least three points, each two finite numbers, lies neither inside nor outside the bounds: such a stone
+  is never left out, and never at the board's edge. Nothing hides a remembered stone from the camera, so one off the
+  bounds is memory left off the pallet; a covered stone the camera has not seen at this stop has the outline the world
+  gives it under the paper, where the world may have carried it with its moving board. A covered stone the camera saw
+  directly at this stop is taken whatever its outline, at its place on the arrival frame (the one the world gives it
+  under the paper). Apart from the prior board (4.6.1) a world id says nothing of the board: the world gives a later
+  board's stones the ids of the last board's.
+- **The board's edge.** On a camera with tray bounds a stone of the arrival frame whose outline lies inside the bounds
+  (no slack) and whose place lies at most EDGE_D (1.0) of its short side past the frame's board (along the board's
+  sides, as *inside the board* reads them: `max(|u| - (1.05*hw + 0.02), |v| - (1.05*hh + 0.02))` with `u`, `v` the
+  place's offsets along `theta` and across it) is inside the board too: the drawn board eases after a board that has
+  just stopped and cuts off its leading row. The arrival keeps the places of the stones it takes so: on every later
+  frame of the tray a world stone within NEAR (0.12) of one of them that is at the edge of the arrival's board (by the
+  same test: outline inside the bounds, place at most EDGE_D of its short side past that board) is inside the board
+  too, for every rule that reads *inside the board* (4.6.1 step 5, 4.6.3, 4.6.5, 4.6.8, 4.6.13), so a stone the world
+  renames there is found again as one inside the drawn board is; a stone farther past the board is not.
+- **A row's end.** On a camera with tray bounds the drawn board can also cut off the end of a single course of like
+  stones, with or without paper. On each frame of the tray a world stone observed on the board (as above, and not
+  `uncertain`) whose outline lies inside the bounds (no slack) and whose place lies outside the board (the tray's, else
+  the frame's) is at a row's end when the stones so observed inside the board are at least three, all of its family,
+  of a compatible size and parallel to it (the sine of the angle between their long sides at most its short side over
+  its long side), and lie within NEAR or a quarter of its short side, whichever is less, of the line from its place
+  through the nearest of them, all on that side of it; the nearest lies more than half its short side and at most 1.5
+  times it away (the pitch), and stones lie within the same tolerance of the places two and three pitches along that
+  line. When a stone is at a row's end, with the same three stones of its row and within NEAR of its first place, on 3
+  frames in a row (an unread frame starts the count again), the tray keeps its place (updated on each later such
+  frame), and on later frames of the tray a world stone of that id within NEAR of the kept place is inside the board
+  for every rule that reads *inside the board*, as at the board's edge.
+- **Paper time.** A frame of the tray is in paper time when it lies within PAPER_GAP (5.0 s) of a frame of the tray,
+  up to and including it, whose world shows paper (a covered stone or a `sheet` event). It is decided as each frame
+  comes, so a hand event before the world first shows a sheet is read as usual. In paper time a hand event touches
+  its stone (4.6.1, certain removals) only when its side names hands (side `both`: both hands) that the world sees and
+  trusts (not `untrusted`) on the board (not `away`). No `delete` is a touch: a delete names no hand, and paper laid on
+  a stone empties its slot to the eye. A `drop` that does not count takes back the touch of the counted `lift` that
+  began the carry, unless a later touch replaced it or the world trusts the dropping hands (a trusted hand off the
+  board carried the stone off).
+- **Removal only by hand.** At the leaving, a lost stone that no hand touched stays on, not sure (`unsure`, code
+  `unseen`, "its track ended with no hand taking it"), as a paper loss does. Before that, such a stone pairs with the
+  unidentified stone within TWIN_D (0.6) of its short side from its place, whatever hand marks lie near, unless their
+  looks disagree (4.6.7).
+- **Additions.** An unidentified stone within TWIN_D of the short side of a stone on the tray from that stone, or one
+  whose outline is outside the tray bounds, is no addition, at a settle or at the leaving. At the leaving neither is a
+  stone the world only remembers (the kept evidence of 4.6.1).
+- **Partial lifts.** A covered tray stone retired for the sheet on a still, continuous board that kept its place (the
+  anchors or the exposed faces above) is lost under the sheet and the tray goes on, whether or not a lift names it.
 
 Check C10 validates the size, membership and ordering of sheet actions on a tray. C11 checks the number on the tray
 under paper at departure. The event summary includes `events.sheet` when positive. The tray summary includes

@@ -512,7 +512,14 @@ class InterpreterCore:
         trays_kept: Trays that have left that `trays()` keeps, the newest (`None`: every one).
         tray_bounds: Fixed inspection rectangle in native image pixels (left, top, right, bottom).
             While waiting for a tray to settle, retiring an unseen track wholly outside this area
-            leaves its inventory undisturbed. All world events are still delivered.
+            leaves its inventory undisturbed. Within this area, repeated direct sightings can
+            also establish the end of a single row extending beyond the inferred board. On a
+            camera with paper the area also decides the arrival's edge and memory (SDK-DESIGN.md
+            4.6.14): a stone just past the drawn board is on it when its outline lies inside the
+            area, and a remembered stone, or a covered one the camera has not seen at the stop,
+            is not when its outline lies outside the area (10 px allowed).
+        paper: The camera lays paper on its trays: every tray of each session has paper (SDK-DESIGN.md 4.6.14), not
+            only those that read a frame at or after the session's first one whose world reported paper.
     """
 
     def __init__(
@@ -521,6 +528,7 @@ class InterpreterCore:
         revision_window: int = 4096,
         trays_kept: int | None = TRAYS_KEPT,
         tray_bounds: tuple[float, float, float, float] | None = None,
+        paper: bool = False,
     ) -> None:
         if tray_bounds is not None and not (
             len(tray_bounds) == 4
@@ -530,6 +538,7 @@ class InterpreterCore:
         ):
             raise ValueError("tray_bounds must be a finite rectangle with positive width and height")
         self._tray_bounds = tray_bounds
+        self._paper = paper
         self._window = revision_window
         self._session: int | None = None
         self._video: str | None = None
@@ -762,7 +771,7 @@ class InterpreterCore:
 
     # ---- rules -----------------------------------------------------------------------------------------------------
     def _new_ledger(self, session: int, video: str) -> TrayLedger:
-        return TrayLedger(self._s.trays, session, video, self._trays.append, self._tray_bounds)
+        return TrayLedger(self._s.trays, session, video, self._trays.append, self._tray_bounds, paper=self._paper)
 
     def _wall(self, session: int, t: float) -> float | None:
         # as SessionClock.wall_of: the playhead runs from the end of the hold while playing, from the pause while paused

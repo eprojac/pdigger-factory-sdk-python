@@ -3,6 +3,115 @@
 All notable changes to this SDK. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 version follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.8] - Unreleased
+
+### Fixed
+
+- A board change (SDK-DESIGN.md 4.6.1, *A board change*) no longer waits for a hand the world does not trust: a dip
+  reads an `untrusted` world hand (its joints look false) that holds no stone as no hand. A hand that holds a stone
+  stays in play, so a worker carrying a stone off a moving board makes no dip and the stone's removal stands. On a
+  plant camera whose world flags such hands on
+  the frames where the gap between two boards passes, the rule now ends the tray at 208 of an hour's 211 visits after
+  an arrived tray (was 202), and visits with a single dip, one short of the rule, went from 8 to 3. The trays are the
+  same.
+
+### Changed
+
+- SDK-DESIGN.md 4.6.1 says which stones count as seen directly inside a tray (any world stone of the frame, one
+  without a usable outline too), that dips counted before a session's first paper still count, and two more known
+  limits; 4.6.14 describes a row's end, which the tray rules read since 1.2.2.
+
+## [1.2.7] - Unreleased
+
+Built on 1.2.5. The 1.2.6 rule (a papered tray's removal by a touch before the paper waits for the leaving) is
+not part of this release.
+
+### Fixed
+
+- A tray could run across two boards when the world handed the next board's stones the last board's world ids
+  (SDK-DESIGN.md 4.6.1, *A board change*). A dip is a `moving` frame with no hand in play on which the camera sees
+  fewer stones directly inside the arrived tray (any world stone observed on the board, inside the tray and the tray
+  bounds) than 0.7 times the tray's level, the lower median of that number on its latest 5 frames read; at a level of
+  at least 10, two
+  dips since the last visit began make the next visit a new tray. On a plant camera whose next board slides in at about
+  one stone pitch a frame, 11 of an hour's 221 trays had joined two boards, each with false removals at its leaving;
+  with the rule none of the hour's trays does. The rule does not apply on a camera or in a session with paper, and a
+  board the camera sees fewer than 10 of its stones directly (a board of six kerbs) is left to the other rules.
+
+## [1.2.5] - Unreleased
+
+### Fixed
+
+- On a tray with paper (SDK-DESIGN.md 4.6.14) the arrival no longer waits while the world retires stones the camera has
+  not seen at the stop: before the tray arrives, a `delete` of such a stone breaks no calm run, unless its why is
+  `hand` or `carried-away`. While the paper went on, these retirements held the arrival back for seconds, into the
+  paper handling, and the arrival missed the stones covered meanwhile. A remembered stone the arrival takes and the
+  world retires later without a hand stays on, not sure.
+- On such a tray, on a camera with tray bounds, the arrival also takes a stone just past the board as the world draws
+  it: its place at most its short side past the board, its outline inside the bounds. The drawn board eases after a
+  board that has just stopped and cut off its leading row. On later frames a stone at the edge within NEAR of the
+  place of one of these stones is inside the board, so a stone the world renames there is found again.
+- On such a tray the arrival leaves out a covered stone the camera has not seen at the stop whose outline lies outside
+  the tray bounds, as it does a remembered one: the world may have carried it past the pallet's edge under the paper.
+
+## [1.2.3] - Unreleased
+
+### Added
+
+- `Tray.paper` is true when the tray read a frame at or after the session's first one whose world reported paper
+  (a stone `under_sheet` or a `sheet` event). `Tray.to_dict()` includes `"paper": true` only on such a tray, so the dictionary
+  of every other tray is unchanged.
+- `InterpreterCore(paper=True)`: a station whose camera lays paper says so, and every tray of its sessions has paper
+  from the session's start (a stream restart no longer waits for the next sheet).
+
+### Fixed
+
+- On a camera with paper only a hand takes a stone off the tray (SDK-DESIGN.md 4.6.14). A stone whose track ended with
+  no hand taking it stays on, not sure (`unsure`, code `unseen`), instead of an unclear removal. Within 5 s of a frame
+  that shows paper a hand event counts only from a hand the world trusts on the board, and no `delete` counts, because
+  paper laid on a stone empties its slot to the eye. A stone the camera saw while its board moved in, or at an earlier
+  stop of that board, joins the arrival although paper covers it when the board stops.
+- On such a camera the arrival leaves out remembered stones outside the configured tray bounds. A remembered stone, a
+  stone seen again at a tray stone's place and a stone outside the bounds are not additions. A covered stone retired
+  for the sheet on a still board that kept its place no longer closes the tray.
+
+## [1.2.2] - Unreleased
+
+### Added
+
+- Frame stones and archived tray footprints expose optional `outline_evidence` when the camera reports how it
+  obtained a whole-kerb outline.
+
+### Fixed
+
+- With a measured station crop, the tray ledger can recover the end of a single row cut short by the estimated
+  board rectangle. A stone and its three in-board neighbours must form the same close, regularly spaced row in
+  three consecutive stationary readings. All four outlines must be directly observed inside the configured crop.
+- After a brief tracking omission during transport, two direct sightings at the same position on the stationary
+  incoming board can confirm that a remembered stone was already there at arrival. Its footprint retains the
+  original camera frame and detection state.
+
+## [1.2.1] - Unreleased
+
+### Fixed
+
+- When a new tray opens with a newly observed stone, a stone seen before the belt moved and absent from the last
+  moving frame needs a fresh observation to join that tray. This prevents a departing stone's projected track
+  from producing a false arrival and removal on the incoming board.
+- The source grid of an added stone's footprint now identifies the camera frame that supplied its outline and
+  detection state, including observations made after the tray's accounting time.
+
+## [1.2.0] - Unreleased
+
+### Added
+
+- `observed_on_board(mode, detected, under_sheet)` recognizes directly detected stones while riding, pushed or
+  just placed. It also handles a pose refined after a conveyor stop.
+
+- `Tray.footprints()` returns the original world id, source grid, native-image outline, observed state and paper
+  coverage for each SDK stone. Store this alongside a report to reopen the original geometry after a track changes
+  identity or a frame expires. Individual footprints are available through `TrayStone.first_footprint`.
+
 ## [1.1.0] - Unreleased
 
 ### Added

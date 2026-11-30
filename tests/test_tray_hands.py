@@ -187,6 +187,127 @@ def test_a_visit_whose_first_frame_detects_the_trays_stones_goes_on_as_the_same_
     assert {f.certain for f in trays[0].facts if f.kind == "removed"} == {False}
 
 
+@pytest.mark.parametrize(
+    ("kept_in_transit", "incoming_seen", "redetected", "on_board"),
+    [(False, True, False, False), (False, True, True, True), (True, True, False, True), (False, False, False, True)],
+)
+def test_projection_of_a_departing_stone_requires_evidence_of_a_new_board(
+    kept_in_transit: bool, incoming_seen: bool, redetected: bool, on_board: bool
+) -> None:
+    sc = _Scene()
+    outgoing = {**synth.stone(55, 0.6), "mode": "seen"}
+    sc.on = {55: outgoing}
+    sc.step(12)
+    sc.step(1, motion="moving")
+    incoming = {**synth.stone(67, -0.4), "mode": "seen"}
+    memory = {**outgoing, "mode": "kept", "detected": False}
+    sc.on = {67: incoming}
+    if kept_in_transit:
+        sc.on[55] = memory
+    sc.step(3, motion="settling")
+    sc.on[67] = {**incoming, "detected": incoming_seen}
+    sc.on[55] = memory
+    sc.step(2)
+    if redetected:
+        sc.on[55] = outgoing
+    sc.step(12)
+    del sc.on[55]
+    sc.step(12, [synth.ev("delete", 55, why="stranded")])
+
+    first, second = _feed(sc.frames)
+    assert [s.first_footprint.world_id for s in first.stones if s.first_footprint] == [55]
+    ids = [s.first_footprint.world_id for s in second.stones if s.first_footprint]
+    assert ids == ([67, 55] if on_board else [67])
+    assert any(f.kind == "removed" for f in second.facts) == on_board
+
+
+@pytest.mark.parametrize(("omitted", "initial"), [(1, True), (2, True), (3, False)])
+def test_late_direct_sights_can_confirm_a_briefly_missing_stone_was_already_on_the_incoming_board(
+    omitted: int, initial: bool
+) -> None:
+    sc = _Scene()
+    seen = {**synth.stone(55, 0.6), "mode": "seen"}
+    sc.on = {55: seen}
+    sc.step(15)
+    sc.step(1, motion="moving")
+    sc.on = {67: {**synth.stone(67, -0.4), "mode": "seen"}}
+    sc.step(omitted, motion="settling")
+    sc.on[55] = {**seen, "mode": "kept", "detected": False}
+    sc.step(6)
+    sc.on[55] = {**synth.stone(55, 0.62), "mode": "seen"}
+    sc.step(20)
+
+    _, tray = _feed(sc.frames)
+    stone = next(s for s in tray.stones if s.first_footprint and s.first_footprint.world_id == 55)
+    assert tray.arrived
+    assert stone.first_footprint
+    assert (not stone.added) is initial
+    assert (stone.first_footprint.g == tray.arrived.g) is initial
+    if initial:
+        assert not stone.first_footprint.observed
+        assert not any(f.kind == "added" and f.stone == stone.id for f in tray.facts)
+
+
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        "origin_seen",
+        "origin_detected",
+        "origin_covered",
+        "missing",
+        "covered",
+        "held",
+        "shape_change",
+        "repositioned",
+        "hole",
+        "hand",
+        "hand_event",
+        "push",
+        "sheet",
+        "new",
+        "uncertain",
+        "untrusted",
+        "one_sight",
+    ],
+)
+def test_entry_requires_two_uninterrupted_direct_sights_at_the_retained_pose(interruption: str) -> None:
+    original = {**synth.stone(55), "mode": "kept", "detected": False}
+    origin_change: dict[str, dict[str, Any]] = {
+        "origin_seen": {"mode": "seen"},
+        "origin_detected": {"detected": True},
+        "origin_covered": {"under_sheet": True},
+    }
+    original.update(origin_change.get(interruption, {}))
+    direct = {**synth.stone(55), "mode": "seen"}
+    affected = {**direct}
+    if interruption == "shape_change":
+        affected["solid"] = {**direct["solid"], "dims": [0.9, 0.6, 0.09]}
+    if interruption == "repositioned":
+        affected["solid"] = {**direct["solid"], "pos": [0.11, 0.0, 0.046]}
+    if interruption == "held":
+        affected["mode"] = "carry"
+    if interruption == "covered":
+        affected["under_sheet"] = True
+    if interruption == "uncertain":
+        affected["uncertain"] = True
+    if interruption == "one_sight":
+        affected = original
+    events = {"hand_event": "lift", "push": "push", "sheet": "sheet", "new": "new"}
+    middle = synth.world(
+        1,
+        0.2,
+        stones=[] if interruption == "missing" else [affected],
+        left="touch" if interruption == "hand" else "free",
+        events=[synth.ev(events[interruption], 55)] if interruption in events else [synth.ev("freeze", 55)],
+    )
+    if interruption == "untrusted":
+        middle["hands"]["right"]["untrusted"] = True
+    ledger = TrayLedger(TrayCounts(), 1, "dry1", lambda _: None)
+    for g, raw in enumerate([synth.world(0, 0, stones=[original]), middle, synth.world(2, 0.4, stones=[direct])]):
+        ledger._stop.append((WorldLayer.from_json(raw), TrayPoint(g, g * 0.2, None), interruption == "hole" and g == 1))
+    assert not ledger._entry_sight(ledger._stop[0][0].stones[0])
+
+
 def _jolt(kept: int, detected: int, new: int = 0, unknown: int = 0, held: int = 0) -> list[Tray]:
     """Ten stones arrive; the conveyor jolts; the next stop's first frame shows `kept` of them only remembered (not
     detected) and the next `detected` of them detected where they stood, `new` detected stones with ids the tray

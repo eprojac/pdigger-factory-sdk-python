@@ -52,6 +52,7 @@ from .replay import RecordingHeader, Replay, ReplayResult
 from .session import LIVE, Session, SessionClock
 from .streams import ClockItem, FrameItem, GapItem, PacketItem, ResetItem, StreamItem, Streams, WorkerItem
 from .trays import (
+    StoneFootprint,
     StoneSpeckle,
     Tray,
     TrayCandidate,
@@ -63,6 +64,7 @@ from .trays import (
     TrayReport,
     TraySpeckle,
     TrayStone,
+    observed_on_board,
 )
 
 __all__ = [
@@ -104,6 +106,7 @@ __all__ = [
     "SessionClock",
     "Source",
     "State",
+    "StoneFootprint",
     "StoneSpeckle",
     "StoneView",
     "StreamItem",
@@ -125,4 +128,5 @@ __all__ = [
     "WorldLayer",
     "WorldSpeckle",
     "__version__",
+    "observed_on_board",
 ]

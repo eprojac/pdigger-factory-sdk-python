@@ -1893,9 +1893,15 @@ class StoneView:
     detected: bool
     uncertain: bool
     outline: list[list[float]]
-    """Native px, 4 or 12 vertices."""
+    """Outline vertices in native image pixels. A directly detected whole kerb can have an empty outline when its
+    foreground is unavailable.
+    """
     solid: Solid
     side: str | None = None
+    outline_evidence: str | None = None
+    """Image support for the current outline of a directly detected whole kerb. foreground is the observed face,
+    partial_foreground is the visible part of an occluded face, and unavailable has an empty outline.
+    """
     placed: int | None = None
     """Packets since a put-down."""
     source: str | None = None
@@ -1926,6 +1932,7 @@ class StoneView:
             uncertain=p.req("uncertain", as_bool),
             side=p.opt("side", as_str),
             outline=p.req("outline", as_arr),
+            outline_evidence=p.opt("outline_evidence", as_str),
             solid=p.req("solid", Solid.from_json),
             placed=p.opt("placed", as_int),
             source=p.opt("source", as_str),

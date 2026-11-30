@@ -294,6 +294,10 @@ def test_a_real_sight_beside_the_leaving_point_only_supports_uncertain_presence(
     place = {"positive": 0.02, "same_time": 0.02, "latest": 0.06}.get(case, 0.0)
     assert len(sightings) == 1
     stone_view = sightings[0]
+    assert tray.leaving is not None
+    source_g = {"positive": 15, "same_time": 15, "latest": 16}.get(case, tray.leaving.g)
+    assert stone_view.first_footprint is not None
+    assert stone_view.first_footprint.g == source_g
     assert (stone_view.sure, stone_view.added, stone_view.certain) == (False, True, False)
     assert stone_view.left_place is None
     assert stone_view.place == (place, 0.0)

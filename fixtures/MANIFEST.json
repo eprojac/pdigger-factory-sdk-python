@@ -1,6 +1,6 @@
 {
  "made_by": "the maintainers' fixture generator (not published)",
- "made_at": "2026-11-27T09:22:00Z",
+ "made_at": "2026-11-29T03:27:42Z",
  "files": {
   "recordings/aug28-1270-1300.ndjson.gz": {
    "bytes": 243715,
@@ -1011,12 +1011,12 @@
    "sha256": "a347f69ee3d7cb822fcaa205851fc32ae95fb8b10057bcee84c467252cb2efec"
   },
   "golden/trays-sheet-synthetic.open.txt": {
-   "bytes": 345,
-   "sha256": "0a81c50a264791bc2737e84eeb122a628629645accf94bca285e8930d27cb91f"
+   "bytes": 341,
+   "sha256": "95c012bafb57fbedbc0a0cd63389c3223461cc66f6fecc293283472b53129b68"
   },
   "golden/trays-sheet-synthetic.reports.txt": {
-   "bytes": 941,
-   "sha256": "aaa3c7359eb589933cbb3d4e976af85d4cd2c6e68ef97dc2a41545b2ac7adb3f"
+   "bytes": 867,
+   "sha256": "7a1e0c68a4ffe09d304b6afdf63fc947bc7c0d5717ada39455c0a3cd6dffd154"
   },
   "golden/trays-sheet-synthetic.speckle.txt": {
    "bytes": 0,
@@ -1024,19 +1024,19 @@
   },
   "golden/trays-sheet-synthetic.summary.json": {
    "bytes": 1313,
-   "sha256": "581ee9516bbca136a7bbc1287e596b16759152ed64d2c22c4792bd31067be4ed"
+   "sha256": "f0bc4ada7862c689e5036f7f8832961f24380cb5505c528cb621993a37fe427f"
   },
   "golden/trays-sheet-synthetic.summary.txt": {
    "bytes": 712,
-   "sha256": "aabb29ed205b7452636414f7c5570ea720642a677567120c36a858cef8226e12"
+   "sha256": "4a3c423055bffc3387b9f197d3854915638a0186e0b1a381b5a67b45065f01fe"
   },
   "golden/trays-sheet-synthetic.tray-stones.txt": {
    "bytes": 395,
    "sha256": "993837e0d51a7448aecc657e4dba8df8bcfda6ba9d677b71b42dfad02dea1301"
   },
   "golden/trays-sheet-synthetic.trays.txt": {
-   "bytes": 977,
-   "sha256": "6efe08e656a5d4255af2dec8433c91184a4d05146d934bb27914297602b73e6e"
+   "bytes": 1019,
+   "sha256": "608a788a90ed041788b32a85fbebbb51c133d7e0ec80e2707e02731f6f041a05"
   },
   "golden/trays-speckle-synthetic.activities.txt": {
    "bytes": 300,

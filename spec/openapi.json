@@ -9778,7 +9778,7 @@
      },
      "outline": {
       "type": "array",
-      "description": "Native px, 4 or 12 vertices.",
+      "description": "Outline vertices in native image pixels. A directly detected whole kerb can have an empty outline when its foreground is unavailable.",
       "items": {
        "type": "array",
        "items": {
@@ -9787,6 +9787,15 @@
        "minItems": 2,
        "maxItems": 2
       }
+     },
+     "outline_evidence": {
+      "type": "string",
+      "enum": [
+       "foreground",
+       "partial_foreground",
+       "unavailable"
+      ],
+      "description": "Image support for the current outline of a directly detected whole kerb. foreground is the observed face, partial_foreground is the visible part of an occluded face, and unavailable has an empty outline."
      },
      "solid": {
       "$ref": "#/components/schemas/Solid"

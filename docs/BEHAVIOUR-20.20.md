@@ -345,7 +345,9 @@ The measurements below use speckle6 except for the final item. They cover the fi
   stones not seen): offline over all of dry1 its arrivals are the SDK's for 64 of 66 trays (one a frame early, one tray
   it never arrives), and its last comparison is at the SDK's leaving frame for 60 of 65. The reference is the tray's
   arrival; the later moment a calm moment of the tray, at most one a minute, or the last calm frame before the tray
-  moves on.
+  moves on. The unit does not read a board change (4.6.1; Python SDK 1.2.7): where the SDK's tray ends at one while
+  the unit's own test (nine tenths of the stones seen on the tray) joins the two boards, as where the world handed the
+  next board the last board's ids, the unit's tray runs on, so the SDK's new tray gets no speckle answer of its own.
 - **How.** A stone's template is the inner 62 % of its outline box in the full-resolution grey picture less its
   Gaussian blur (sigma 2.5), turned 0 and 180 degrees and each by -4 to 4 degrees, compared by normalised
   cross-correlation where the stones of the other moment are (on each one's inner box, up to 24 px off) and at its own

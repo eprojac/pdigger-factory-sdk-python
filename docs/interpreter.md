@@ -398,3 +398,13 @@ For a stationary camera with a measured pallet rectangle, pass its native-pixel 
 or `replay.updates(core=core)`. Two directly observed stones must keep their positions inside the area on consecutive
 frames. At such a stop, retiring an unseen background track outside the rectangle can leave the arrival count undisturbed.
 The event stream still includes that retirement. Choose the bounds for the camera the core is following.
+
+The inferred board rectangle can cut through a loaded row. When all exposed, in-crop stones inside it form one row,
+three consecutive stationary readings can establish an individual stone at the end of that row. Its complete outline
+and those of its three neighbours must be inside the configured area. The ledger checks their track ids, spacing,
+dimensions and orientation. The recovered stone then follows the usual tray identity and presence rules.
+
+On a camera with paper (`InterpreterCore(paper=True)`, or once the world reports paper) the area also decides the
+arrival's edge and memory: a stone at most its short side past the inferred board is on the board when its outline
+lies inside the area, and a remembered stone, or a covered one the camera has not seen at the stop, is left out when
+its outline lies outside it, 10 pixels allowed ([4.6.14](../spec/SDK-DESIGN.md#4614-paper-sheets)).
