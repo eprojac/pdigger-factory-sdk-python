@@ -6,8 +6,8 @@
 # The bases are Python 3.15.2 (python:3.15-slim) and 3.12.16 (python:3.12-slim), each pinned by its digest.
 # Dependabot keeps the digests current; a new minor Python is chosen by hand (.github/dependabot.yml).
 ARG PYTHON=3.15
-FROM python:3.15-slim@sha256:63bb298d2b7b88f176f51b5189f54ce6535c997682ea70885d2132f5d473a8a5 AS python-3.15
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS python-3.12
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS python-3.15
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-3.12
 FROM python-${PYTHON}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
