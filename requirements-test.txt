@@ -4,7 +4,7 @@
 # Update: pip install -U the top-level names in a fresh venv, run `make test`, then pin what pip freeze shows.
 
 # runtime dependency of the SDK
-httpx==0.28.1
+httpx==0.29.0
 anyio==4.16.0
 certifi==2026.11.20
 h11==0.16.0
@@ -19,7 +19,7 @@ pytest-cov==7.1.0
 coverage==7.17.3; python_version >= "3.11"
 coverage==7.16.2; python_version < "3.11"  # the last release for Python 3.10
 iniconfig==2.3.1
-packaging==26.3
+packaging==26.4
 pluggy==1.7.0
 Pygments==2.21.0
 
@@ -43,5 +43,5 @@ markdown2==2.5.5
 
 # building the package
 hatchling==1.33.0
-tomlkit==0.15.2
+tomlkit==0.15.3
 trove-classifiers==2026.9.21.13
